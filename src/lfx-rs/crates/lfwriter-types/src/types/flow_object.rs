@@ -162,7 +162,10 @@ impl KVArray {
 fn iter_kv_from_owned_arr(array: Arc<KVArray>) -> impl Iterator<Item = KeyValuePair> {
     (0..array.len).map(move |i| {
         let Some((key, value)) = array.get_pair(i) else {
-            unreachable!("index i should resolve a real key-value pair")
+            unreachable!(
+                "object array is missing entry {i} inside its reported length {}",
+                array.len
+            )
         };
         (key.clone(), value.clone())
     })
@@ -180,7 +183,10 @@ fn iter_kv_from_owned_map(
 ) -> impl Iterator<Item = KeyValuePair> {
     (0..map.len()).map(move |i| {
         let Some((key, value)) = map.get_index(i) else {
-            unreachable!("index i should resolve a real key-value pair")
+            unreachable!(
+                "object map is missing entry {i} inside its reported length {}",
+                map.len()
+            )
         };
         (key.clone(), value.clone())
     })
@@ -311,8 +317,30 @@ impl FlowObject {
                 let (key, value) = &array.items[index];
                 (key, value)
             }
-            DataLayout::Map(map) => map.get_index(index).expect("index within object length"),
+            DataLayout::Map(map) => map
+                .get_index(index)
+                .expect("object iterator only visits indexes below the map's length"),
         })
+    }
+
+    /// Visit disjoint mutable values in insertion order.
+    pub(crate) fn for_each_mut<'a>(
+        &'a mut self,
+        mut visit: impl FnMut(&FlowString, &'a mut FlowValue),
+    ) {
+        match &mut self.data {
+            DataLayout::Array(array) => {
+                let array = Arc::make_mut(array);
+                for (key, value) in &mut array.items[..array.len] {
+                    visit(key, value);
+                }
+            }
+            DataLayout::Map(map) => {
+                for (key, value) in Arc::make_mut(map) {
+                    visit(key, value);
+                }
+            }
+        }
     }
 
     /// The keys, in order.

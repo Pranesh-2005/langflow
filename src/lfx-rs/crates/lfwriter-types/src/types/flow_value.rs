@@ -18,10 +18,30 @@ pub enum FlowValue {
     /// A string.
     String(FlowString),
     /// An array.
-    Array(Arc<Vec<FlowValue>>),
+    Array(FlowArray),
     /// An object, its keys in insertion order.
     Object(FlowObject),
 }
+
+impl FlowValue {
+    /// Whether this value is a JSON scalar, including null.
+    #[must_use]
+    pub fn is_scalar(&self) -> bool {
+        // spell out each case to be
+        // explicit and make compiler
+        // errors more likely if
+        // FlowValue is ever modified
+        match self {
+            // scalars
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) => true,
+            // non scalars
+            Self::Array(_) | Self::Object(_) => false,
+        }
+    }
+}
+
+/// A shared array of flow values.
+pub type FlowArray = Arc<Vec<FlowValue>>;
 
 /// Require reflexive equality.
 impl Eq for FlowValue {}
@@ -208,11 +228,11 @@ impl<T: Into<FlowValue>> FromIterator<T> for FlowValue {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn a_value_takes_the_room_of_a_string() {
+        use super::{FlowString, FlowValue};
+
         assert_eq!(
             std::mem::size_of::<FlowValue>(),
             std::mem::size_of::<FlowString>()

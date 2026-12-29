@@ -64,6 +64,32 @@ struct Entry<K, V> {
     value: Option<V>,
 }
 
+/// A key in an ordered map that may or may not have a value.
+#[derive(Debug)]
+pub struct MapEntry<'a, K, V> {
+    map: &'a mut OrderedMap<K, V>,
+    key: K,
+}
+
+impl<'a, K: Hash + Eq, V> MapEntry<'a, K, V> {
+    /// Insert the value or replace it in place, returning the occupied entry.
+    pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, V> {
+        OccupiedEntry(self.map.slot_for_insert(self.key).insert(value))
+    }
+}
+
+/// An entry holding a value in an ordered map.
+#[derive(Debug)]
+pub struct OccupiedEntry<'a, V>(&'a mut V);
+
+impl<'a, V> OccupiedEntry<'a, V> {
+    /// Consume the entry and borrow its value for the lifetime of the map borrow.
+    #[must_use]
+    pub fn into_mut(self) -> &'a mut V {
+        self.0
+    }
+}
+
 /// The hash of the entry at position `i`.
 fn hash_at<K, V>(data: &[Entry<K, V>]) -> impl Fn(&usize) -> u64 {
     move |&i| data[i].hash
@@ -114,6 +140,7 @@ impl<K, V> OrderedMap<K, V> {
         let i = self.get_index_of(key)?;
         self.data[i].value.as_mut()
     }
+
     /// Whether the map contains `key`.
     pub fn contains_key<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> bool
     where
@@ -131,9 +158,25 @@ impl<K, V> OrderedMap<K, V> {
         self.index.find(hash, has_key(&self.data, key)).copied()
     }
 
+    /// Get an entry for `key` without changing the map.
+    pub fn entry(&mut self, key: K) -> MapEntry<'_, K, V>
+    where
+        K: Hash + Eq,
+    {
+        MapEntry { map: self, key }
+    }
+
     /// Add a key or replace its value in place.
     /// Return the old value, if any.
     pub(super) fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: Hash + Eq,
+    {
+        self.slot_for_insert(key).replace(value)
+    }
+
+    /// Find or append a slot. The caller must fill it before returning.
+    fn slot_for_insert(&mut self, key: K) -> &mut Option<V>
     where
         K: Hash + Eq,
     {
@@ -141,19 +184,20 @@ impl<K, V> OrderedMap<K, V> {
         let entry = self
             .index
             .entry(hash, has_key(&self.data, &key), hash_at(&self.data));
-        match entry {
-            hash_table::Entry::Occupied(slot) => self.data[*slot.get()].value.replace(value),
+        let position = match entry {
+            hash_table::Entry::Occupied(slot) => *slot.get(),
             hash_table::Entry::Vacant(slot) => {
                 let position = self.data.len();
                 self.data.push(Entry {
                     hash,
                     key,
-                    value: Some(value),
+                    value: None,
                 });
                 slot.insert(position);
-                None
+                position
             }
-        }
+        };
+        &mut self.data[position].value
     }
 
     /// Remove `key` and leave its position empty.
@@ -239,6 +283,26 @@ impl<V> FromIterator<(FlowString, V)> for OrderedMap<FlowString, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insert_entry_returns_the_stored_value_and_preserves_order_on_replacement() {
+        let mut map = OrderedMap::new();
+        let value: &mut String = map.entry("a").insert_entry(String::from("one")).into_mut();
+        value.push('!');
+        assert_eq!(map.get("a").map(String::as_str), Some("one!"));
+
+        map.insert("b", String::from("two"));
+        let value = map
+            .entry("a")
+            .insert_entry(String::from("three"))
+            .into_mut();
+        value.push('?');
+        assert!(
+            map.iter()
+                .map(|(&k, v)| (k, v.as_str()))
+                .eq([("a", "three?"), ("b", "two")])
+        );
+    }
 
     #[test]
     fn compaction_keeps_small_maps_indexed_and_preserves_insertion_order() {
